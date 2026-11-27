@@ -1,0 +1,15 @@
+[package]
+name = "poc-nrf52840"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+embassy-nrf = { version = "0.11.0", features = ["nrf52840", "time-driver-rtc1", "unstable-pac"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
+cortex-m-rt = "0.7.7"
+panic-halt = "1.0.0"
+embassy-time = "0.5.1"
+embassy-usb = "0.6.0"
+embassy-futures = "0.1.2"
+embassy-sync = "0.8.0"
+heapless = "0.9.4"

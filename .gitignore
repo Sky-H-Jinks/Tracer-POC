@@ -1,0 +1,21 @@
+# Rust build output
+/target/
+
+# Firmware images produced by flash.ps1 / objcopy / hex-to-uf2
+*.hex
+*.uf2
+*.bin
+*.elf
+
+# JetBrains (RustRover) - keep shared project files, ignore per-user state
+.idea/workspace.xml
+.idea/usage.statistics.xml
+.idea/shelf/
+.idea/tasks.xml
+.idea/dictionaries/
+.idea/discord.xml
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store

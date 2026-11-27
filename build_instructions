@@ -1,0 +1,3 @@
+cargo build
+rust-objcopy -O ihex target\thumbv7em-none-eabihf\debug\poc-nrf52840 poc-nrf52840.hex
+cargo hex-to-uf2 --input-path poc-nrf52840.hex --output-path poc-nrf52840.uf2 --family nrf52840

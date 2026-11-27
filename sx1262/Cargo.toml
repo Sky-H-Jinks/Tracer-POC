@@ -1,0 +1,6 @@
+[package]
+name = "poc-sx1262"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]

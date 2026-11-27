@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["lib", "sx1262", "program", "nrf52840"]
