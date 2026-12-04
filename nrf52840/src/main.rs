@@ -174,6 +174,8 @@ impl From<EndpointError> for Disconnected {
 async fn drain_logs<'d, V: VbusDetect + 'd>(
     class: &mut CdcAcmClass<'d, Driver<'d, V>>,
 ) -> Result<(), Disconnected> {
+    while !class.dtr() { Timer::after_millis(100).await; }
+
     let mut buffer = [0u8; 64];
     let n = log::read(&mut buffer).await;
     if n > 0 && n <= 64 {
