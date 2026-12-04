@@ -13,3 +13,7 @@ embassy-usb = "0.6.0"
 embassy-futures = "0.1.2"
 embassy-sync = "0.8.0"
 heapless = "0.9.4"
+poc-sx1262 = { workspace = true }
+# Not imported in code: provides the critical-section implementation Embassy needs.
+cortex-m = { version = "0.7.10", features = ["critical-section-single-core"] }
+embedded-hal-bus = { version = "0.3.0", features = ["async"] }

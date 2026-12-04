@@ -1,3 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["lib", "sx1262", "program", "nrf52840"]
+
+[workspace.dependencies]
+poc-sx1262 = { path = "sx1262" }

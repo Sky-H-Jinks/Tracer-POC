@@ -10,8 +10,8 @@ macro_rules! log {
 
 pub(crate) use log;
 
-use embassy_sync::pipe::Pipe;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::pipe::Pipe;
 
 static LOG_PIPE: Pipe<CriticalSectionRawMutex, 1024> = Pipe::new();
 
@@ -22,21 +22,25 @@ pub fn log_str(s: &str) {
     }
 
     if LOG_PIPE.free_capacity() < s.len() + nwln {
-        return
+        return;
     }
 
     let mut vec: heapless::Vec<u8, 130> = heapless::Vec::new();
-    if vec.extend_from_slice(s.as_bytes()).is_err() { return; }
+    if vec.extend_from_slice(s.as_bytes()).is_err() {
+        return;
+    }
 
     if nwln == 2 {
-        if vec.extend_from_slice(b"\r\n").is_err() { return; }
+        if vec.extend_from_slice(b"\r\n").is_err() {
+            return;
+        }
     }
 
     let mut x = 0;
 
     while x < vec.len() {
         match LOG_PIPE.try_write(&vec[x..]) {
-            Ok(n) => x+=n,
+            Ok(n) => x += n,
             Err(_) => return,
         }
     }

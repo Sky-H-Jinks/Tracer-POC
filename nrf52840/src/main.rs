@@ -3,19 +3,23 @@
 
 mod log;
 
+use crate::log::log;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
+use embedded_hal_bus::spi::ExclusiveDevice;
+use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
+use embassy_nrf::spim::Spim;
 use embassy_nrf::usb::Driver;
 use embassy_nrf::usb::vbus_detect::{HardwareVbusDetect, VbusDetect};
-use embassy_nrf::{bind_interrupts, pac, peripherals, usb, Peri, spim};
-use embassy_nrf::gpio::{OutputDrive, Level, Output, Input, Pull};
-use embassy_nrf::spim::Spim;
-use embassy_time::Timer;
+use embassy_nrf::{Peri, bind_interrupts, pac, peripherals, spim, usb};
+use embassy_time::{Delay, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, Config};
 use panic_halt as _;
-use crate::log::log;
+use poc_sx1262::statuses::chip_mode::ChipMode;
+use poc_sx1262::statuses::device_error::{DeviceError};
+use poc_sx1262::statuses::stand_by_mode::StandByMode;
 
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<peripherals::USBD>;
@@ -37,7 +41,7 @@ async fn main(_spawner: Spawner) {
     conf.frequency = spim::Frequency::M1;
     conf.mode = spim::MODE_0;
 
-    let sck  = p.P1_13;
+    let sck = p.P1_13;
     let miso = p.P1_14;
     let mosi = p.P1_15;
     let spim = Spim::new(p.SPI3, Irqs, sck, miso, mosi, conf);
@@ -49,130 +53,70 @@ async fn main(_spawner: Spawner) {
     join(usb_run(p.USBD), smoke_test(spim, nss, reset, busy)).await;
 }
 
-async fn smoke_test(mut spim: Spim<'static>, mut nss: Output<'static>, mut reset: Output<'static>, busy: Input<'static>) {
-    reset.set_low();
-    Timer::after_micros(200).await;
-    reset.set_high();
+async fn smoke_test(
+    spim: Spim<'static>,
+    nss: Output<'static>,
+    reset: Output<'static>,
+    busy: Input<'static>,
+) {
+    let spi_dev = ExclusiveDevice::new(spim, nss, Delay).unwrap();
+    let mut sx1262 = poc_sx1262::Sx1262::new(spi_dev, busy, reset, Delay);
 
-    let wait = wait_busy(&busy, 1, 100).await;
-    if wait.is_err() {
-        log!("SPIM", "Busy timed out after 100ms during calibration");
-        return;
+    let stby_mode = StandByMode::XOSC;
+
+    if let Err(e) = sx1262.reset().await {
+        log!("SX1262-Radio", "Reset failed: {:?}", e);
     }
 
-    set_dio3as_txcoctrl(5_000, &mut spim, &mut nss).await;
-
-    let txcobusy = wait_busy(&busy, 2, 100).await;
-    if txcobusy.is_err() {
-        log!("TXCO", "Busy timed out after 100ms");
+    if let Err(e) = sx1262.set_dio3as_txcoctrl(5_000).await {
+        log!("SX1262-TXCO", "Failed to set dio3 txcoctrl: {:?}", e);
     }
 
-    clear_device_errors(&mut spim, &mut nss).await;
+    if let Err(e) = sx1262.clear_device_errors().await {
+        log!("SX1262-CLR_ERR", "Failed to clear device errors: {:?}", e);
+    }
 
-    let clr_dev_err = wait_busy(&busy, 2, 100).await;
-    if clr_dev_err.is_err() {
-        log!("ClearDeviceErrors", "Busy timed out after 100ms");
+    if let Err(e) = sx1262.set_standby(stby_mode).await {
+        log!("SX1262", "Failed to set standby: {:?}", e);
     }
 
     // GetStatus Loop
     loop {
-        let tx = [0xC0u8, 0x00];
-        let mut rx = [0u8; 2];
+        match sx1262.get_status().await {
+            Ok(result) => {
+                let expected_mode = match stby_mode { StandByMode::XOSC => ChipMode::StbyXosc, StandByMode::RC => ChipMode::StbyRc };
+                if result.mode != expected_mode {
+                    log!(
+                        "RADIO",
+                        "Unexpected mode: Expected {:?}, Got {:?}",
+                        stby_mode,
+                        result.mode
+                    );
+                }
 
-        let wait_result = wait_busy(&busy, 0, 100).await;
-        if wait_result.is_err() {
-            log!("BUSY", "Busy still reporting busy after 100ms");
-            continue;
-        }
+                log!("RADIO", "Radio is in: {:?}", result.mode);
 
-        if !spi_transfer(&"GetStatus", &mut spim, &mut nss, &tx, &mut rx).await {
-            continue;
-        }
+                if result.errors.any() {
+                    let xosc_failed = result.errors.contains(DeviceError::XoscStart);
+                    let pil_calib = result.errors.contains(DeviceError::PllCalib);
 
-        let status = rx[1];
-        let mode = (status >> 4) & 0b111; // Shifting bytes right by 4 and masking
-        log!("RADIO", "Radio Mode: status={:#04x} mode={}", status, mode);
+                    if pil_calib {
+                        log!("GetDeviceErrors", "Pil_Calib");
+                    }
+                    if xosc_failed {
+                        log!("GetDeviceErrors", "XOSC Failed");
+                    }
 
-        if mode == 2 {
-            let new_busy = wait_busy(&busy, 1, 100).await;
-            if new_busy.is_err() {
-                log!("Busy", "Busy still reporting busy after 100ms during preparation for GetStatus");
-                continue;
+                    log!("RADIO", "Errors found: {:?}", result.errors);
+                }
             }
-
-            let tx = [0x17u8, 0x00, 0x00, 0x00];
-            let mut rx = [0u8; 4];
-            if !spi_transfer(&"GetStatus", &mut spim, &mut nss, &tx, &mut rx).await {
-                continue;
-            }
-
-            let errors = u16::from_be_bytes([rx[2], rx[3]]);
-            log!("RADIO", "errors={:#018b}", errors);
-
-            let xosc_failed = (errors >> 5) & 1;
-            let pil_calib = (errors >> 2) & 1;
-
-            if pil_calib == 1 {
-                log!("GetDeviceErrors", "Pil_Calib");
-            }
-            if xosc_failed == 1 {
-                log!("GetDeviceErrors", "XOSC Failed");
-            }
+            Err(e) => log!("SX1262", "Failed to get device status: {:?}", e)
         }
 
         Timer::after_secs(2).await;
     }
 }
 
-async fn clear_device_errors(spim: &mut Spim<'static>, nss: &mut Output<'static>) {
-    let tx = [0x07u8, 0x00, 0x00];
-    let mut rx = [0u8; 0];
-    spi_transfer("ClearDeviceErrors", spim, nss, &tx, &mut rx).await;
-}
-
-async fn set_dio3as_txcoctrl(micro_seconds: u32, spim: &mut Spim<'static>, nss: &mut Output<'static>) {
-    let delay: [u8; 3] = calculate_delay(micro_seconds);
-    let tx = [0x97u8, 0x02, delay[0], delay[1], delay[2]];
-    let mut rx = [0u8; 5];
-    spi_transfer("SetTCXO", spim, nss, &tx, &mut rx).await;
-}
-
-fn calculate_delay(micro_seconds: u32) -> [u8; 3] {
-    let count = micro_seconds * 8 / 125;
-    let total_high_bytes = (count >> 16) as u8;
-    let total_middle_bytes = (count >> 8) as u8;
-    let total_low_bytes = (count % 256) as u8;
-
-    [total_high_bytes, total_middle_bytes, total_low_bytes]
-}
-
-async fn spi_transfer(log_tag: &str, spim: &mut Spim<'static>, nss: &mut Output<'static>, tx: &[u8], rx: &mut [u8]) -> bool {
-    nss.set_low();
-    if let Err(e) = spim.transfer(rx, tx).await {
-        log!(log_tag, "transfer failed: {:?}", e);
-        nss.set_high();
-        Timer::after_secs(1).await;
-        return false
-    }
-    nss.set_high();
-    true
-}
-
-async fn wait_busy(busy: &Input<'static>, initial_wait_timer_ms: u8, max_cycles: u8) -> Result<(), ()> { // Add Busy timeout error in the future
-    if initial_wait_timer_ms > 0 {
-        Timer::after_millis(initial_wait_timer_ms as u64).await;
-    }
-
-    for _ in 1..max_cycles {
-        Timer::after_millis(1).await;
-
-        if busy.is_low() {
-            return Ok(())
-        }
-    }
-
-    Err(())
-}
 
 async fn usb_run(p: Peri<'static, peripherals::USBD>) {
     pac::CLOCK.tasks_hfclkstart().write_value(1);
@@ -185,7 +129,7 @@ async fn usb_run(p: Peri<'static, peripherals::USBD>) {
     config.serial_number = Some("1236354");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    
+
     let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 256];
@@ -227,8 +171,10 @@ impl From<EndpointError> for Disconnected {
     }
 }
 
-async fn drain_logs<'d, V: VbusDetect + 'd>(class: &mut CdcAcmClass<'d, Driver<'d, V>>) -> Result<(), Disconnected> {
-    let mut buffer = [0u8;64];
+async fn drain_logs<'d, V: VbusDetect + 'd>(
+    class: &mut CdcAcmClass<'d, Driver<'d, V>>,
+) -> Result<(), Disconnected> {
+    let mut buffer = [0u8; 64];
     let n = log::read(&mut buffer).await;
     if n > 0 && n <= 64 {
         let data = &buffer[..n];

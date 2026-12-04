@@ -1,15 +1,126 @@
 #![no_std]
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+
+use embedded_hal_async::spi::SpiDevice;
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal::digital::{InputPin, OutputPin};
+use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
+
+pub mod statuses {
+    pub mod chip_mode;
+    pub mod device_error;
+    pub mod stand_by_mode;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+pub struct GetStatusResult {
+    pub mode: ChipMode,
+    pub errors: DeviceErrors,
+}
+
+
+#[derive(Debug)]
+pub enum Error<E> {
+    Spi(E),
+    Pin,
+    BusyTimeout,
+}
+
+pub struct Sx1262<SPI, BUSY, RESET, DELAY> {
+    spi: SPI,
+    busy: BUSY,
+    reset: RESET,
+    delay: DELAY,
+}
+
+impl<SPI, BUSY, RESET, DELAY> Sx1262<SPI, BUSY, RESET, DELAY>
+where
+    SPI: SpiDevice,
+    BUSY: InputPin,
+    RESET: OutputPin,
+    DELAY: DelayNs,
+{
+    pub fn new(spi: SPI, busy: BUSY, reset: RESET, delay: DELAY) -> Self {
+        Self { spi, busy, reset, delay }
+    }
+
+    pub async fn reset(&mut self) -> Result<(), Error<SPI::Error>> {
+        self.reset.set_low().map_err(|_| Error::Pin)?;
+        self.delay.delay_us(200).await;
+        self.reset.set_high().map_err(|_| Error::Pin)?;
+        self.wait_busy(1, 50).await?;
+        Ok(())
+    }
+
+    async fn wait_busy(&mut self, initial_wait_timer_ms: u8, max_cycles: u8) -> Result<(), Error<SPI::Error>> {
+        if self.busy.is_low().map_err(|_| Error::Pin)? {
+            return Ok(())
+        }
+
+        if initial_wait_timer_ms > 0 { self.delay.delay_ms(initial_wait_timer_ms as u32).await; }
+
+        for _ in 1..max_cycles {
+            self.delay.delay_us(100).await;
+            if self.busy.is_low().map_err(|_| Error::Pin)? {
+                return Ok(())
+            }
+        }
+
+        Err(Error::BusyTimeout)
+    }
+
+    async fn spi_transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), Error<SPI::Error>> {
+        self.wait_busy(1, 25).await?;
+        self.spi.transfer(rx, tx).await.map_err(Error::Spi)?;
+        Ok(())
+    }
+
+    pub async fn set_dio3as_txcoctrl(&mut self, micro_seconds: u32) -> Result<(), Error<SPI::Error>> {
+        let delay = Self::calculate_txcoctrl_delay(micro_seconds);
+
+        let tx = [0x097u8, 0x02, delay[0], delay[1], delay[2]];
+        let mut rx = [0u8; 5];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn clear_device_errors(&mut self) -> Result<(), Error<SPI::Error>> {
+        let tx = [0x07u8, 0x00, 0x00];
+        let mut rx = [0u8; 0];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_standby(&mut self, mode: StandByMode) -> Result<(), Error<SPI::Error>> {
+        let tx = [0x80u8, mode as u8];
+        let mut rx = [0u8; 0];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    fn calculate_txcoctrl_delay(micro_seconds: u32) -> [u8; 3] {
+        let count = micro_seconds * 8 / 125;
+
+        let total_high_bytes = (count >> 16) as u8;
+        let total_middle_bytes = (count >> 8) as u8;
+        let total_low_bytes = (count % 256) as u8;
+
+        [total_high_bytes, total_middle_bytes, total_low_bytes]
+    }
+
+    pub async fn get_status(&mut self) -> Result<GetStatusResult, Error<SPI::Error>> {
+        let tx = [0xC0u8, 0x00];
+        let mut rx = [0u8; 2];
+        self.spi_transfer(&tx, &mut rx).await?;
+        let mode = ChipMode::from((rx[1] >> 4)&0b111);
+        let errors = self.get_device_errors().await?;
+        Ok(GetStatusResult { mode, errors })
+    }
+
+    pub async fn get_device_errors(&mut self) -> Result<DeviceErrors, Error<SPI::Error>> {
+        let tx = [0x17u8, 0x00, 0x00, 0x00];
+        let mut rx = [0u8; 4];
+        self.spi_transfer(&tx, &mut rx).await?;
+        let errors = u16::from_be_bytes([rx[2], rx[3]]);
+        Ok(DeviceErrors::from(errors))
     }
 }
