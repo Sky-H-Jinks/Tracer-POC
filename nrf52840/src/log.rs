@@ -49,3 +49,9 @@ pub fn log_str(s: &str) {
 pub async fn read(buf: &mut [u8]) -> usize {
     LOG_PIPE.read(buf).await
 }
+
+pub fn check<T, E>(label: &str, result: Result<T, E>) -> Option<T>
+where E : core::fmt::Debug,
+{
+    result.inspect_err(|e| log!(label, "Error occurred: {:?}", e)).ok()
+}

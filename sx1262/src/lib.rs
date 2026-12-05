@@ -47,7 +47,7 @@ where
         self.reset.set_low().map_err(|_| Error::Pin)?;
         self.delay.delay_us(200).await;
         self.reset.set_high().map_err(|_| Error::Pin)?;
-        self.wait_busy(1, 50).await?;
+        self.wait_busy(1, 150).await?;
         Ok(())
     }
 
@@ -58,7 +58,7 @@ where
 
         if initial_wait_timer_ms > 0 { self.delay.delay_ms(initial_wait_timer_ms as u32).await; }
 
-        for _ in 1..max_cycles {
+        for _ in 0..max_cycles {
             self.delay.delay_us(100).await;
             if self.busy.is_low().map_err(|_| Error::Pin)? {
                 return Ok(())
@@ -69,12 +69,12 @@ where
     }
 
     async fn spi_transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), Error<SPI::Error>> {
-        self.wait_busy(1, 25).await?;
+        self.wait_busy(1, 150).await?;
         self.spi.transfer(rx, tx).await.map_err(Error::Spi)?;
         Ok(())
     }
 
-    pub async fn set_dio3as_txcoctrl(&mut self, micro_seconds: u32) -> Result<(), Error<SPI::Error>> {
+    pub async fn set_dio3as_tcxoctrl(&mut self, micro_seconds: u32) -> Result<(), Error<SPI::Error>> {
         let delay = Self::calculate_txcoctrl_delay(micro_seconds);
 
         let tx = [0x097u8, 0x02, delay[0], delay[1], delay[2]];

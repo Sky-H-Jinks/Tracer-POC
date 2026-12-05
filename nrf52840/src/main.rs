@@ -3,10 +3,9 @@
 
 mod log;
 
-use crate::log::log;
+use crate::log::{check, log};
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embedded_hal_bus::spi::ExclusiveDevice;
 use embassy_nrf::gpio::{Input, Level, Output, OutputDrive, Pull};
 use embassy_nrf::spim::Spim;
 use embassy_nrf::usb::Driver;
@@ -16,9 +15,10 @@ use embassy_time::{Delay, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, Config};
+use embedded_hal_bus::spi::ExclusiveDevice;
 use panic_halt as _;
 use poc_sx1262::statuses::chip_mode::ChipMode;
-use poc_sx1262::statuses::device_error::{DeviceError};
+use poc_sx1262::statuses::device_error::DeviceError;
 use poc_sx1262::statuses::stand_by_mode::StandByMode;
 
 bind_interrupts!(struct Irqs {
@@ -59,64 +59,54 @@ async fn smoke_test(
     reset: Output<'static>,
     busy: Input<'static>,
 ) {
+    log!("ST", "Smoke Test Started");
     let spi_dev = ExclusiveDevice::new(spim, nss, Delay).unwrap();
     let mut sx1262 = poc_sx1262::Sx1262::new(spi_dev, busy, reset, Delay);
 
     let stby_mode = StandByMode::XOSC;
 
-    if let Err(e) = sx1262.reset().await {
-        log!("SX1262-Radio", "Reset failed: {:?}", e);
-    }
+    check("reset", sx1262.reset().await);
+    check("tcxo", sx1262.set_dio3as_tcxoctrl(5_000).await);
+    check("clr_dev_errs", sx1262.clear_device_errors().await);
+    check("standby", sx1262.set_standby(stby_mode).await);
 
-    if let Err(e) = sx1262.set_dio3as_txcoctrl(5_000).await {
-        log!("SX1262-TXCO", "Failed to set dio3 txcoctrl: {:?}", e);
-    }
-
-    if let Err(e) = sx1262.clear_device_errors().await {
-        log!("SX1262-CLR_ERR", "Failed to clear device errors: {:?}", e);
-    }
-
-    if let Err(e) = sx1262.set_standby(stby_mode).await {
-        log!("SX1262", "Failed to set standby: {:?}", e);
-    }
+    let expected_mode = match stby_mode {
+        StandByMode::XOSC => ChipMode::StbyXosc,
+        StandByMode::RC => ChipMode::StbyRc,
+    };
 
     // GetStatus Loop
     loop {
-        match sx1262.get_status().await {
-            Ok(result) => {
-                let expected_mode = match stby_mode { StandByMode::XOSC => ChipMode::StbyXosc, StandByMode::RC => ChipMode::StbyRc };
-                if result.mode != expected_mode {
-                    log!(
-                        "RADIO",
-                        "Unexpected mode: Expected {:?}, Got {:?}",
-                        stby_mode,
-                        result.mode
-                    );
-                }
-
-                log!("RADIO", "Radio is in: {:?}", result.mode);
-
-                if result.errors.any() {
-                    let xosc_failed = result.errors.contains(DeviceError::XoscStart);
-                    let pil_calib = result.errors.contains(DeviceError::PllCalib);
-
-                    if pil_calib {
-                        log!("GetDeviceErrors", "Pil_Calib");
-                    }
-                    if xosc_failed {
-                        log!("GetDeviceErrors", "XOSC Failed");
-                    }
-
-                    log!("RADIO", "Errors found: {:?}", result.errors);
-                }
+        if let Some(result) = check("status", sx1262.get_status().await) {
+            if result.mode != expected_mode {
+                log!(
+                    "expected_mode",
+                    "Unexpected mode: Expected {:?}, Got {:?}",
+                    expected_mode,
+                    result.mode
+                );
             }
-            Err(e) => log!("SX1262", "Failed to get device status: {:?}", e)
+
+            log!("radio", "Radio is in: {:?}", result.mode);
+
+            if result.errors.any() {
+                let xosc_failed = result.errors.contains(DeviceError::XoscStart);
+                let pll_calib = result.errors.contains(DeviceError::PllCalib);
+
+                if pll_calib {
+                    log!("dev_err", "Pll_Calib");
+                }
+                if xosc_failed {
+                    log!("dev_err", "XOSC Failed");
+                }
+
+                log!("radio_err", "Errors found: {:?}", result.errors);
+            }
         }
 
         Timer::after_secs(2).await;
     }
 }
-
 
 async fn usb_run(p: Peri<'static, peripherals::USBD>) {
     pac::CLOCK.tasks_hfclkstart().write_value(1);
@@ -174,7 +164,9 @@ impl From<EndpointError> for Disconnected {
 async fn drain_logs<'d, V: VbusDetect + 'd>(
     class: &mut CdcAcmClass<'d, Driver<'d, V>>,
 ) -> Result<(), Disconnected> {
-    while !class.dtr() { Timer::after_millis(100).await; }
+    while !class.dtr() {
+        Timer::after_millis(100).await;
+    }
 
     let mut buffer = [0u8; 64];
     let n = log::read(&mut buffer).await;
