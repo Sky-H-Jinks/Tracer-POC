@@ -65,10 +65,7 @@ async fn smoke_test(
 
     let stby_mode = StandByMode::XOSC;
 
-    check("reset", sx1262.reset().await);
-    check("tcxo", sx1262.set_dio3as_tcxoctrl(5_000).await);
-    check("clr_dev_errs", sx1262.clear_device_errors().await);
-    check("standby", sx1262.set_standby(stby_mode).await);
+    check("init", sx1262.init(5_000, stby_mode).await);
 
     let expected_mode = match stby_mode {
         StandByMode::XOSC => ChipMode::StbyXosc,

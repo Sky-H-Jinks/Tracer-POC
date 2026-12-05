@@ -43,6 +43,14 @@ where
         Self { spi, busy, reset, delay }
     }
 
+    pub async fn init(&mut self, tcxo_delay_micro_sec: u32, mode: StandByMode) -> Result<(), Error<SPI::Error>> {
+        self.reset().await?;
+        self.set_dio3as_tcxoctrl(tcxo_delay_micro_sec).await?;
+        self.clear_device_errors().await?;
+        self.set_standby(mode).await?;
+        Ok(())
+    }
+
     pub async fn reset(&mut self) -> Result<(), Error<SPI::Error>> {
         self.reset.set_low().map_err(|_| Error::Pin)?;
         self.delay.delay_us(200).await;
