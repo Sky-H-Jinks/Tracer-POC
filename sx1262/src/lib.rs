@@ -4,6 +4,7 @@ use embedded_hal_async::spi::SpiDevice;
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use crate::config::packet_type::PacketType;
+use crate::config::ramp_time::RampTime;
 use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
 
 pub mod statuses {
@@ -14,6 +15,7 @@ pub mod statuses {
 
 pub mod config {
     pub mod packet_type;
+    pub mod ramp_time;
 }
 
 
@@ -28,6 +30,7 @@ pub enum Error<E> {
     Spi(E),
     Pin,
     BusyTimeout,
+    PowerOutOfRange(i8),
 }
 
 pub struct Sx1262<SPI, BUSY, RESET, DELAY> {
@@ -166,6 +169,24 @@ where
 
         let tx = [0x86u8, first, second, third, last];
         let mut rx: [u8; 5] = [0; 5];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_pa_config(&mut self) -> Result<(), Error<SPI::Error>>{
+        let tx = [0x95u8, 0x02, 0x02, 0x00, 0x01];
+        let mut rx = [0u8; 5];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_tx_params(&mut self, power: i8, ramp: RampTime) -> Result<(), Error<SPI::Error>> {
+        if !(-9..=22).contains(&power) {
+            return Err(Error::PowerOutOfRange(power))
+        }
+
+        let tx = [0x8Eu8, power as u8, ramp as u8];
+        let mut rx = [0u8; 3];
         self.spi_transfer(&tx, &mut rx).await?;
         Ok(())
     }

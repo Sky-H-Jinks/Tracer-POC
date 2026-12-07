@@ -1,12 +1,14 @@
 macro_rules! log {
     ($tag:expr, $($arg:tt)*) => {{
         use core::fmt::Write;
-        let mut s: heapless::String<64> = heapless::String::new();
+        let mut s: heapless::String<{$crate::log::MAX_LOG_LEN}> = heapless::String::new();
         let _ = write!(s, "[{}] ", $tag);
         let _ = write!(s, $($arg)*);
         $crate::log::log_str(&s);
     }};
 }
+
+pub const MAX_LOG_LEN: usize = 255;
 
 pub(crate) use log;
 
@@ -25,7 +27,7 @@ pub fn log_str(s: &str) {
         return;
     }
 
-    let mut vec: heapless::Vec<u8, 130> = heapless::Vec::new();
+    let mut vec: heapless::Vec<u8, { MAX_LOG_LEN + 2 }> = heapless::Vec::new();
     if vec.extend_from_slice(s.as_bytes()).is_err() {
         return;
     }

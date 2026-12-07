@@ -18,6 +18,7 @@ use embassy_usb::{Builder, Config};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use panic_halt as _;
 use poc_sx1262::config::packet_type::PacketType;
+use poc_sx1262::config::ramp_time::RampTime;
 use poc_sx1262::statuses::chip_mode::ChipMode;
 use poc_sx1262::statuses::device_error::DeviceError;
 use poc_sx1262::statuses::stand_by_mode::StandByMode;
@@ -65,6 +66,10 @@ async fn smoke_test(
     let mut sx1262 = poc_sx1262::Sx1262::new(spi_dev, busy, reset, Delay);
 
     let stby_mode = StandByMode::XOSC;
+    let expected_mode = match stby_mode {
+        StandByMode::XOSC => ChipMode::StbyXosc,
+        StandByMode::RC => ChipMode::StbyRc,
+    };
 
     check("init", sx1262.init(5_000, stby_mode, PacketType::PacketTypeLoRa).await);
     if let Some(value) = check("read_reg", sx1262.read_register(0x0740u16).await) {
@@ -72,10 +77,8 @@ async fn smoke_test(
     }
 
     check("set_freq", sx1262.set_frequency(868_000_000).await);
-    let expected_mode = match stby_mode {
-        StandByMode::XOSC => ChipMode::StbyXosc,
-        StandByMode::RC => ChipMode::StbyRc,
-    };
+    check("pa_config", sx1262.set_pa_config().await);
+    check("set_tx_params", sx1262.set_tx_params(0, RampTime::SetRamp200U).await);
 
     // GetStatus Loop
     loop {
