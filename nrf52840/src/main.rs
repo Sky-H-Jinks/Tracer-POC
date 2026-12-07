@@ -17,6 +17,7 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, Config};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use panic_halt as _;
+use poc_sx1262::config::packet_type::PacketType;
 use poc_sx1262::statuses::chip_mode::ChipMode;
 use poc_sx1262::statuses::device_error::DeviceError;
 use poc_sx1262::statuses::stand_by_mode::StandByMode;
@@ -65,8 +66,12 @@ async fn smoke_test(
 
     let stby_mode = StandByMode::XOSC;
 
-    check("init", sx1262.init(5_000, stby_mode).await);
+    check("init", sx1262.init(5_000, stby_mode, PacketType::PacketTypeLoRa).await);
+    if let Some(value) = check("read_reg", sx1262.read_register(0x0740u16).await) {
+        log!("sync_msb", "{:#04x}", value);
+    }
 
+    check("set_freq", sx1262.set_frequency(868_000_000).await);
     let expected_mode = match stby_mode {
         StandByMode::XOSC => ChipMode::StbyXosc,
         StandByMode::RC => ChipMode::StbyRc,

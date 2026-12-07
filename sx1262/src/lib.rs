@@ -3,12 +3,17 @@
 use embedded_hal_async::spi::SpiDevice;
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
+use crate::config::packet_type::PacketType;
 use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
 
 pub mod statuses {
     pub mod chip_mode;
     pub mod device_error;
     pub mod stand_by_mode;
+}
+
+pub mod config {
+    pub mod packet_type;
 }
 
 
@@ -43,10 +48,11 @@ where
         Self { spi, busy, reset, delay }
     }
 
-    pub async fn init(&mut self, tcxo_delay_micro_sec: u32, mode: StandByMode) -> Result<(), Error<SPI::Error>> {
+    pub async fn init(&mut self, tcxo_delay_micro_sec: u32, mode: StandByMode, packet_type: PacketType) -> Result<(), Error<SPI::Error>> {
         self.reset().await?;
         self.set_dio3as_tcxoctrl(tcxo_delay_micro_sec).await?;
         self.clear_device_errors().await?;
+        self.set_packet_type(packet_type).await?;
         self.set_standby(mode).await?;
         Ok(())
     }
@@ -130,5 +136,37 @@ where
         self.spi_transfer(&tx, &mut rx).await?;
         let errors = u16::from_be_bytes([rx[2], rx[3]]);
         Ok(DeviceErrors::from(errors))
+    }
+
+    pub async fn read_register(&mut self, addr: u16) -> Result<u8, Error<SPI::Error>> {
+        let high: u8 = (addr >> 8) as u8;
+        let low: u8 = (addr & 0xFF) as u8;
+        let tx = [0x1Du8, high, low, 0x00, 0x00];
+        let mut rx: [u8; 5] = [0; 5];
+
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(rx[4])
+    }
+
+    pub async fn set_packet_type(&mut self, packet_type: PacketType) -> Result<(), Error<SPI::Error>> {
+        let tx = [0x8Au8, packet_type as u8];
+        let mut rx = [0u8; 2];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_frequency(&mut self, frequency_hz: u32) -> Result<(), Error<SPI::Error>> {
+        const F_XTAL: u64 = 32_000_000;
+
+        let freq: u32 = ((frequency_hz as u64 * 2u64.pow(25)) / F_XTAL) as u32;
+        let first = (freq >> 24) as u8;
+        let second = (freq >> 16) as u8;
+        let third = (freq >> 8) as u8;
+        let last = (freq & 0xFF) as u8;
+
+        let tx = [0x86u8, first, second, third, last];
+        let mut rx: [u8; 5] = [0; 5];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
     }
 }
