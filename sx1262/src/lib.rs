@@ -3,6 +3,7 @@
 use embedded_hal_async::spi::SpiDevice;
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
+use embedded_hal::spi::Operation;
 use crate::config::packet_type::PacketType;
 use crate::config::ramp_time::RampTime;
 use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
@@ -31,6 +32,7 @@ pub enum Error<E> {
     Pin,
     BusyTimeout,
     PowerOutOfRange(i8),
+    PayloadOutOfBounds(usize),
 }
 
 pub struct Sx1262<SPI, BUSY, RESET, DELAY> {
@@ -188,6 +190,45 @@ where
         let tx = [0x8Eu8, power as u8, ramp as u8];
         let mut rx = [0u8; 3];
         self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_buffer_base_address(&mut self, tx_base: u8, rx_base: u8) -> Result<(), Error<SPI::Error>> {
+        let tx = [0x8Fu8, tx_base, rx_base];
+        let mut rx = [0u8; 3];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn write_buffer(&mut self, offset: u8, data: &[u8]) -> Result<(), Error<SPI::Error>> {
+        if (offset as usize) + data.len() > 256 {
+            return Err(Error::PayloadOutOfBounds(data.len()))
+        }
+
+        let header = [0x0Eu8, offset];
+        self.spi_write_with_payload(&header, data).await?;
+        Ok(())
+    }
+
+    pub async fn read_buffer(&mut self, offset: u8, data: &mut [u8]) -> Result<(), Error<SPI::Error>> {
+        if (offset as usize) + data.len() > 256 {
+            return Err(Error::PayloadOutOfBounds(data.len()))
+        }
+
+        let mut header = [0x1Eu8, offset, 0x00];
+        self.spi_read_with_payload(&mut header, data).await?;
+        Ok(())
+    }
+
+    async fn spi_read_with_payload(&mut self, header: &mut [u8], buffer: &mut [u8]) -> Result<(), Error<SPI::Error>> {
+        self.wait_busy(1, 150).await?;
+        self.spi.transaction(&mut [Operation::Write(header), Operation::Read(buffer)]).await.map_err(Error::Spi)?;
+        Ok(())
+    }
+
+    async fn spi_write_with_payload(&mut self, header: &[u8], payload: &[u8]) -> Result<(), Error<SPI::Error>> {
+        self.wait_busy(1, 150).await?;
+        self.spi.transaction(&mut [Operation::Write(header), Operation::Write(payload)]).await.map_err(Error::Spi)?;
         Ok(())
     }
 }

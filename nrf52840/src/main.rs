@@ -80,6 +80,14 @@ async fn smoke_test(
     check("pa_config", sx1262.set_pa_config().await);
     check("set_tx_params", sx1262.set_tx_params(0, RampTime::SetRamp200U).await);
 
+    check("set_buff_base_addr", sx1262.set_buffer_base_address(0x00, 0x00).await);
+    check("write_buffer", sx1262.write_buffer(0x00, b"hello").await);
+    let mut read_buff= [0x00u8; 5];
+    check("read_buffer", sx1262.read_buffer(0x00, &mut read_buff).await);
+
+    log!("read_buff_array", "Got: {:?}", read_buff);
+    log!("read_buff_normalised", "Got: {:?}", core::str::from_utf8(&read_buff).unwrap_or("<invalid>"));
+
     // GetStatus Loop
     loop {
         if let Some(result) = check("status", sx1262.get_status().await) {
