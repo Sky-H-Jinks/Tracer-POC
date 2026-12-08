@@ -9,15 +9,20 @@ use crate::config::coding_rate::CodingRate;
 use crate::config::header_type::HeaderType;
 use crate::config::packet_type::PacketType;
 use crate::config::ramp_time::RampTime;
+use crate::config::rx_mode::RxMode;
 use crate::config::spreading_factor::SpreadingFactor;
 use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
 use crate::statuses::irq_flag::IrqFlags;
+use crate::statuses::rx_buffer_status::RxBufferStatus;
+use crate::statuses::rx_packet_status::RxPacketStatus;
 
 pub mod statuses {
     pub mod chip_mode;
     pub mod device_error;
     pub mod stand_by_mode;
     pub mod irq_flag;
+    pub mod rx_buffer_status;
+    pub mod rx_packet_status;
 }
 
 pub mod config {
@@ -27,6 +32,7 @@ pub mod config {
     pub mod header_type;
     pub mod coding_rate;
     pub mod bandwidth;
+    pub mod rx_mode;
 }
 
 
@@ -44,7 +50,9 @@ pub enum Error<E> {
     PowerOutOfRange(i8),
     PayloadOutOfBounds(usize),
     PreambleOutOfBounds(usize),
+    TimeoutOutOfBounds(usize),
 }
+
 
 pub struct Sx1262<SPI, BUSY, RESET, DELAY> {
     spi: SPI,
@@ -70,6 +78,7 @@ where
         self.clear_device_errors().await?;
         self.set_packet_type(packet_type).await?;
         self.set_standby(mode).await?;
+        self.set_dio2_as_rf_switch_ctrl(true).await?;
         Ok(())
     }
 
@@ -105,7 +114,7 @@ where
     }
 
     pub async fn set_dio3as_tcxoctrl(&mut self, micro_seconds: u32) -> Result<(), Error<SPI::Error>> {
-        let delay = Self::calculate_txcoctrl_delay(micro_seconds);
+        let delay = Self::us_to_timeout_bytes(micro_seconds);
 
         let tx = [0x097u8, 0x02, delay[0], delay[1], delay[2]];
         let mut rx = [0u8; 5];
@@ -127,7 +136,7 @@ where
         Ok(())
     }
 
-    fn calculate_txcoctrl_delay(micro_seconds: u32) -> [u8; 3] {
+    fn us_to_timeout_bytes(micro_seconds: u32) -> [u8; 3] {
         let count = micro_seconds * 8 / 125;
 
         let total_high_bytes = (count >> 16) as u8;
@@ -282,6 +291,56 @@ where
         let low = (mask.bits() & 0xFF) as u8;
         let tx = [0x02u8, high, low];
         let mut rx = [0u8; 3];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_tx(&mut self, us: u32) -> Result<(), Error<SPI::Error>> {
+        let bytes = Self::us_to_timeout_bytes(us);
+        let tx = [0x83u8, bytes[0], bytes[1], bytes[2]];
+        let mut rx = [0u8; 4];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_rx(&mut self, timeout_mode: RxMode) -> Result<(), Error<SPI::Error>> {
+        let bytes = match timeout_mode {
+            RxMode::Single => [0x00; 3],
+            RxMode::Continuous => [0xFF; 3],
+            RxMode::Timeout(timeout) => {
+                let timeout_steps = (timeout as u64 * 8) / 125;
+                if !(1..=0xFFFFFE).contains(&timeout_steps) {
+                    return Err(Error::TimeoutOutOfBounds(timeout_steps as usize))
+                }
+
+                [(timeout_steps >> 16) as u8, (timeout_steps >> 8) as u8, (timeout_steps & 0xFF) as u8]
+            }
+        };
+
+        let tx = [0x82u8, bytes[0], bytes[1], bytes[2]];
+        let mut rx = [0u8; 4];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn get_rx_buffer_status(&mut self) -> Result<RxBufferStatus, Error<SPI::Error>> {
+        let tx = [0x13u8, 0x00, 0x00, 0x00];
+        let mut rx = [0u8; 4];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(RxBufferStatus { payload_len: rx[2], start: rx[3] })
+    }
+
+    pub async fn get_rx_pkt_status(&mut self) -> Result<RxPacketStatus, Error<SPI::Error>> {
+        let tx = [0x14u8, 0x00, 0x00, 0x00, 0x00];
+        let mut rx = [0u8; 5];
+        self.spi_transfer(&tx, &mut rx).await?;
+
+        Ok(RxPacketStatus { rssi_pkt: -(rx[2] as f32)/2.0, snr_pkt: (rx[3] as i8) as f32 / 4.0, signal_rssi_pkt: -(rx[4] as f32)/2.0 })
+    }
+
+    async fn set_dio2_as_rf_switch_ctrl(&mut self, enabled: bool) -> Result<(), Error<SPI::Error>> {
+        let tx = [0x9Du8, enabled as u8];
+        let mut rx = [0u8; 2];
         self.spi_transfer(&tx, &mut rx).await?;
         Ok(())
     }

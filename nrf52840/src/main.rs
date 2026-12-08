@@ -3,6 +3,7 @@
 
 mod log;
 
+use core::fmt::Write;
 use crate::log::{check, log};
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
@@ -22,9 +23,8 @@ use poc_sx1262::config::coding_rate::CodingRate;
 use poc_sx1262::config::header_type::HeaderType;
 use poc_sx1262::config::packet_type::PacketType;
 use poc_sx1262::config::ramp_time::RampTime;
+use poc_sx1262::config::rx_mode::RxMode;
 use poc_sx1262::config::spreading_factor::SpreadingFactor;
-use poc_sx1262::statuses::chip_mode::ChipMode;
-use poc_sx1262::statuses::device_error::DeviceError;
 use poc_sx1262::statuses::irq_flag::{IrqFlag, IrqFlags};
 use poc_sx1262::statuses::stand_by_mode::StandByMode;
 
@@ -33,6 +33,12 @@ bind_interrupts!(struct Irqs {
     CLOCK_POWER => usb::vbus_detect::InterruptHandler;
     SPIM3 => spim::InterruptHandler<peripherals::SPI3>;
 });
+
+pub enum Role {
+    Tx,
+    Rx,
+}
+const ROLE: Role = Role::Tx;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -56,8 +62,9 @@ async fn main(_spawner: Spawner) {
     let nss = Output::new(p.P0_04, Level::High, OutputDrive::Standard);
     let reset = Output::new(p.P0_28, Level::High, OutputDrive::Standard);
     let busy = Input::new(p.P0_29, Pull::None);
+    let rf_switch = Output::new(p.P0_05, Level::High, OutputDrive::Standard);
 
-    join(usb_run(p.USBD), smoke_test(spim, nss, reset, busy)).await;
+    join(usb_run(p.USBD), smoke_test(spim, nss, reset, busy, rf_switch)).await;
 }
 
 async fn smoke_test(
@@ -65,42 +72,25 @@ async fn smoke_test(
     nss: Output<'static>,
     reset: Output<'static>,
     busy: Input<'static>,
+    _rf_switch: Output<'static>,
 ) {
     log!("ST", "Smoke Test Started");
     let spi_dev = ExclusiveDevice::new(spim, nss, Delay).unwrap();
     let mut sx1262 = poc_sx1262::Sx1262::new(spi_dev, busy, reset, Delay);
 
-    let stby_mode = StandByMode::XOSC;
-    let expected_mode = match stby_mode {
-        StandByMode::XOSC => ChipMode::StbyXosc,
-        StandByMode::RC => ChipMode::StbyRc,
-    };
+    let stby_mode = StandByMode::RC;
 
     check("init", sx1262.init(5_000, stby_mode, PacketType::PacketTypeLoRa).await);
     if let Some(value) = check("read_reg", sx1262.read_register(0x0740u16).await) {
         log!("sync_msb", "{:#04x}", value);
     }
 
-    check("set_freq", sx1262.set_frequency(868_000_000).await);
+    check("set_freq", sx1262.set_frequency(868_100_000).await);
     check("pa_config", sx1262.set_pa_config().await);
     check("set_tx_params", sx1262.set_tx_params(0, RampTime::SetRamp200U).await);
 
     check("set_buff_base_addr", sx1262.set_buffer_base_address(0x00, 0x00).await);
-    check("write_buffer", sx1262.write_buffer(0x00, b"hello").await);
-
-    let mut read_buff= [0x00u8; 5];
-    check("read_buffer", sx1262.read_buffer(0x00, &mut read_buff).await);
-
-    log!("read_buff_array", "Got: {:?}", read_buff);
-    log!("read_buff_normalised", "Got: {:?}", core::str::from_utf8(&read_buff).unwrap_or("<invalid>"));
-
     check("mod_params", sx1262.set_modulation_params(SpreadingFactor::SF7, Bandwidth::Khz125, CodingRate::LoRaCR4_5).await);
-    check("pkt_params", sx1262.set_packet_params(8, HeaderType::Explicit, 5, true, false).await);
-
-    let flags = IrqFlags::empty()
-        .with(IrqFlag::TxDone)
-        .with(IrqFlag::Timeout);
-    check("set_dio_irq_param", sx1262.set_dio_irq_params(flags, flags).await);
 
     if let Some(irq_status) = check("get_irq_status", sx1262.get_irq_status().await) {
         log!("irq_status", "{:?}", irq_status);
@@ -109,36 +99,87 @@ async fn smoke_test(
     check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
 
 
-    // GetStatus Loop
-    loop {
-        if let Some(result) = check("status", sx1262.get_status().await) {
-            if result.mode != expected_mode {
-                log!(
-                    "expected_mode",
-                    "Unexpected mode: Expected {:?}, Got {:?}",
-                    expected_mode,
-                    result.mode
-                );
+    match ROLE {
+        Role::Tx => {
+            let mut x: u32 = 0;
+            loop {
+                x += 1; // At the start of each loop, instead of the end
+                let mut text: heapless::String<64> = heapless::String::new();
+                let _ = write!(text, "hello: {}", x);
+                check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+
+                let flags = IrqFlags::empty()
+                    .with(IrqFlag::TxDone)
+                    .with(IrqFlag::Timeout);
+                check("set_dio_irq_params", sx1262.set_dio_irq_params(flags, flags).await);
+
+                check("pkt_params", sx1262.set_packet_params(8, HeaderType::Explicit, text.len() as u8, true, false).await);
+                check("write_buffer", sx1262.write_buffer(0x00, text.as_bytes()).await);
+                check("set_tx", sx1262.set_tx(1_000_000).await);
+
+                for y in 0..100 {
+                    if let Some(irq_status) = check("get_irq_status", sx1262.get_irq_status().await) {
+                        if y == 99 {
+                            log!("irq_status", "{:?}/{}", irq_status, y);
+                        }
+                        if irq_status.contains(IrqFlag::TxDone) || irq_status.contains(IrqFlag::Timeout) {
+                            log!("irq_status", "{:?}", irq_status);
+                            break;
+                        }
+                    }
+                    Timer::after_millis(10).await;
+                }
+
+                check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+
+                Timer::after_secs(5).await;
+
             }
+        },
+        Role::Rx => {
+            check("set_packet_params", sx1262.set_packet_params(8, HeaderType::Explicit, 255, true, false).await);
 
-            log!("radio", "Radio is in: {:?}", result.mode);
+            let flags = IrqFlags::empty()
+                .with(IrqFlag::RxDone)
+                .with(IrqFlag::Timeout)
+                .with(IrqFlag::CrcError)
+                .with(IrqFlag::HeaderError);
 
-            if result.errors.any() {
-                let xosc_failed = result.errors.contains(DeviceError::XoscStart);
-                let pll_calib = result.errors.contains(DeviceError::PllCalib);
+            check("set_dio_irq_params", sx1262.set_dio_irq_params(flags, flags).await);
+            check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+            check("set_rx", sx1262.set_rx(RxMode::Continuous).await);
 
-                if pll_calib {
-                    log!("dev_err", "Pll_Calib");
+            loop {
+                Timer::after_millis(10).await;
+
+                if let Some(irq_check) = check("get_irq_status", sx1262.get_irq_status().await) {
+                    if irq_check.contains(IrqFlag::CrcError) {
+                        log!("irq_flag", "crc error");
+                        check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+                        continue;
+                    }
+
+                    if irq_check.contains(IrqFlag::HeaderError) {
+                        log!("irq_flag", "header error");
+                        check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+                        continue;
+                    }
+
+                    if irq_check.contains(IrqFlag::RxDone) {
+                        if let Some(buff_status) = check("get_buffer_status", sx1262.get_rx_buffer_status().await) {
+                            let mut rx_buff = [0u8; 255];
+                            check("read_buffer", sx1262.read_buffer(buff_status.start, &mut rx_buff[..buff_status.payload_len as usize]).await);
+
+                            if let Some(pkt_status) = check("get_pkt_status", sx1262.get_rx_pkt_status().await) {
+                                log!("rx_result", "{:?} | rssi {:.1} dBm | snr {:.2} dB", core::str::from_utf8(&rx_buff[..buff_status.payload_len as usize]).unwrap_or("<invalid>"), pkt_status.rssi_pkt, pkt_status.snr_pkt);
+                            }
+                        }
+
+                        check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+                    }
                 }
-                if xosc_failed {
-                    log!("dev_err", "XOSC Failed");
-                }
-
-                log!("radio_err", "Errors found: {:?}", result.errors);
             }
         }
-
-        Timer::after_secs(2).await;
     }
 }
 
