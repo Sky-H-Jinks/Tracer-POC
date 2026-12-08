@@ -4,8 +4,12 @@ use embedded_hal_async::spi::SpiDevice;
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal::spi::Operation;
+use crate::config::bandwidth::Bandwidth;
+use crate::config::coding_rate::CodingRate;
+use crate::config::header_type::HeaderType;
 use crate::config::packet_type::PacketType;
 use crate::config::ramp_time::RampTime;
+use crate::config::spreading_factor::SpreadingFactor;
 use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
 
 pub mod statuses {
@@ -17,6 +21,10 @@ pub mod statuses {
 pub mod config {
     pub mod packet_type;
     pub mod ramp_time;
+    pub mod spreading_factor;
+    pub mod header_type;
+    pub mod coding_rate;
+    pub mod bandwidth;
 }
 
 
@@ -33,6 +41,7 @@ pub enum Error<E> {
     BusyTimeout,
     PowerOutOfRange(i8),
     PayloadOutOfBounds(usize),
+    PreambleOutOfBounds(usize),
 }
 
 pub struct Sx1262<SPI, BUSY, RESET, DELAY> {
@@ -217,6 +226,29 @@ where
 
         let mut header = [0x1Eu8, offset, 0x00];
         self.spi_read_with_payload(&mut header, data).await?;
+        Ok(())
+    }
+
+    pub async fn set_modulation_params(&mut self, sf: SpreadingFactor, bw: Bandwidth, cr: CodingRate) -> Result<(), Error<SPI::Error>> {
+        let ldro = ((1u64 << (sf as u8)) * 1_000_000) / bw.get_hz() as u64 >= 16_380;
+        let tx = [0x8Bu8, sf as u8, bw as u8, cr as u8, ldro as u8];
+        let mut rx = [0u8; 5];
+
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_packet_params(&mut self, preamble_len: u16, header: HeaderType, payload_len: u8, crc_on: bool, invert_iq: bool) -> Result<(), Error<SPI::Error>> {
+        if preamble_len == 0 {
+            return Err(Error::PreambleOutOfBounds(preamble_len as usize))
+        }
+
+        let high = (preamble_len >> 8) as u8;
+        let low = (preamble_len & 0xFF) as u8;
+
+        let tx = [0x8Cu8, high, low, header as u8, payload_len, crc_on as u8, invert_iq as u8];
+        let mut rx = [0u8; 7];
+        self.spi_transfer(&tx, &mut rx).await?;
         Ok(())
     }
 

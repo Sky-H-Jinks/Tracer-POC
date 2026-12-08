@@ -17,8 +17,12 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, Config};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use panic_halt as _;
+use poc_sx1262::config::bandwidth::Bandwidth;
+use poc_sx1262::config::coding_rate::CodingRate;
+use poc_sx1262::config::header_type::HeaderType;
 use poc_sx1262::config::packet_type::PacketType;
 use poc_sx1262::config::ramp_time::RampTime;
+use poc_sx1262::config::spreading_factor::SpreadingFactor;
 use poc_sx1262::statuses::chip_mode::ChipMode;
 use poc_sx1262::statuses::device_error::DeviceError;
 use poc_sx1262::statuses::stand_by_mode::StandByMode;
@@ -82,11 +86,16 @@ async fn smoke_test(
 
     check("set_buff_base_addr", sx1262.set_buffer_base_address(0x00, 0x00).await);
     check("write_buffer", sx1262.write_buffer(0x00, b"hello").await);
+
     let mut read_buff= [0x00u8; 5];
     check("read_buffer", sx1262.read_buffer(0x00, &mut read_buff).await);
 
     log!("read_buff_array", "Got: {:?}", read_buff);
     log!("read_buff_normalised", "Got: {:?}", core::str::from_utf8(&read_buff).unwrap_or("<invalid>"));
+
+    check("mod_params", sx1262.set_modulation_params(SpreadingFactor::SF7, Bandwidth::Khz125, CodingRate::LoRaCR4_5).await);
+    check("pkt_params", sx1262.set_packet_params(8, HeaderType::Explicit, 5, true, false).await);
+
 
     // GetStatus Loop
     loop {
