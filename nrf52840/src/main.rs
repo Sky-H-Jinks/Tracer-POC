@@ -25,6 +25,7 @@ use poc_sx1262::config::ramp_time::RampTime;
 use poc_sx1262::config::spreading_factor::SpreadingFactor;
 use poc_sx1262::statuses::chip_mode::ChipMode;
 use poc_sx1262::statuses::device_error::DeviceError;
+use poc_sx1262::statuses::irq_flag::{IrqFlag, IrqFlags};
 use poc_sx1262::statuses::stand_by_mode::StandByMode;
 
 bind_interrupts!(struct Irqs {
@@ -95,6 +96,17 @@ async fn smoke_test(
 
     check("mod_params", sx1262.set_modulation_params(SpreadingFactor::SF7, Bandwidth::Khz125, CodingRate::LoRaCR4_5).await);
     check("pkt_params", sx1262.set_packet_params(8, HeaderType::Explicit, 5, true, false).await);
+
+    let flags = IrqFlags::empty()
+        .with(IrqFlag::TxDone)
+        .with(IrqFlag::Timeout);
+    check("set_dio_irq_param", sx1262.set_dio_irq_params(flags, flags).await);
+
+    if let Some(irq_status) = check("get_irq_status", sx1262.get_irq_status().await) {
+        log!("irq_status", "{:?}", irq_status);
+    }
+
+    check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
 
 
     // GetStatus Loop

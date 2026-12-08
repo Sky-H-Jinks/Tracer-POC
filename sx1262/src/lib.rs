@@ -11,11 +11,13 @@ use crate::config::packet_type::PacketType;
 use crate::config::ramp_time::RampTime;
 use crate::config::spreading_factor::SpreadingFactor;
 use crate::statuses::{stand_by_mode::StandByMode, device_error::DeviceErrors, chip_mode::ChipMode};
+use crate::statuses::irq_flag::IrqFlags;
 
 pub mod statuses {
     pub mod chip_mode;
     pub mod device_error;
     pub mod stand_by_mode;
+    pub mod irq_flag;
 }
 
 pub mod config {
@@ -248,6 +250,38 @@ where
 
         let tx = [0x8Cu8, high, low, header as u8, payload_len, crc_on as u8, invert_iq as u8];
         let mut rx = [0u8; 7];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn set_dio_irq_params(&mut self, irq_mask: IrqFlags, dio1_mask: IrqFlags) -> Result<(), Error<SPI::Error>> {
+        let irq_high = (irq_mask.bits() >> 8) as u8;
+        let irq_low = (irq_mask.bits() & 0xFF) as u8;
+
+        let dio1_high = (dio1_mask.bits() >> 8) as u8;
+        let dio1_low = (dio1_mask.bits() & 0xFF) as u8;
+
+        let tx = [0x08, irq_high, irq_low, dio1_high, dio1_low, 0x00, 0x00, 0x00, 0x00];
+        let mut rx = [0u8; 9];
+        self.spi_transfer(&tx, &mut rx).await?;
+        Ok(())
+    }
+
+    pub async fn get_irq_status(&mut self) -> Result<IrqFlags, Error<SPI::Error>> {
+        let tx = [0x12, 0x00, 0x00, 0x00];
+        let mut rx = [0u8; 4];
+
+        self.spi_transfer(&tx, &mut rx).await?;
+
+        let flags = IrqFlags::from(u16::from_be_bytes([rx[2], rx[3]]));
+        Ok(flags)
+    }
+
+    pub async fn clear_irq_status(&mut self, mask: IrqFlags) -> Result<(), Error<SPI::Error>> {
+        let high = (mask.bits() >> 8) as u8;
+        let low = (mask.bits() & 0xFF) as u8;
+        let tx = [0x02u8, high, low];
+        let mut rx = [0u8; 3];
         self.spi_transfer(&tx, &mut rx).await?;
         Ok(())
     }
