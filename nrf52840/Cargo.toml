@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-embassy-nrf = { version = "0.11.0", features = ["nrf52840", "time-driver-rtc1", "unstable-pac"] }
+embassy-nrf = { version = "0.11.0", features = ["gpiote", "nrf52840", "time-driver-rtc1", "unstable-pac"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread"] }
 cortex-m-rt = "0.7.7"
 panic-halt = "1.0.0"

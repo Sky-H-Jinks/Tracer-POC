@@ -12,7 +12,7 @@ use embassy_nrf::spim::Spim;
 use embassy_nrf::usb::Driver;
 use embassy_nrf::usb::vbus_detect::{HardwareVbusDetect, VbusDetect};
 use embassy_nrf::{Peri, bind_interrupts, pac, peripherals, spim, usb};
-use embassy_time::{Delay, Timer};
+use embassy_time::{Delay, Duration, Timer, WithTimeout};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, Config};
@@ -63,8 +63,9 @@ async fn main(_spawner: Spawner) {
     let reset = Output::new(p.P0_28, Level::High, OutputDrive::Standard);
     let busy = Input::new(p.P0_29, Pull::None);
     let rf_switch = Output::new(p.P0_05, Level::High, OutputDrive::Standard);
+    let dio1 = Input::new(p.P0_03, Pull::None);
 
-    join(usb_run(p.USBD), smoke_test(spim, nss, reset, busy, rf_switch)).await;
+    join(usb_run(p.USBD), smoke_test(spim, nss, reset, busy, rf_switch, dio1)).await;
 }
 
 async fn smoke_test(
@@ -73,6 +74,7 @@ async fn smoke_test(
     reset: Output<'static>,
     busy: Input<'static>,
     _rf_switch: Output<'static>,
+    mut dio1: Input<'static>,
 ) {
     log!("ST", "Smoke Test Started");
     let spi_dev = ExclusiveDevice::new(spim, nss, Delay).unwrap();
@@ -117,20 +119,16 @@ async fn smoke_test(
                 check("write_buffer", sx1262.write_buffer(0x00, text.as_bytes()).await);
                 check("set_tx", sx1262.set_tx(1_000_000).await);
 
-                for y in 0..100 {
+                if check("wait_for_high_dio1", dio1.wait_for_high().with_timeout(Duration::from_millis(1_500)).await).is_some()
+                {
                     if let Some(irq_status) = check("get_irq_status", sx1262.get_irq_status().await) {
-                        if y == 99 {
-                            log!("irq_status", "{:?}/{}", irq_status, y);
-                        }
                         if irq_status.contains(IrqFlag::TxDone) || irq_status.contains(IrqFlag::Timeout) {
                             log!("irq_status", "{:?}", irq_status);
-                            break;
                         }
-                    }
-                    Timer::after_millis(10).await;
-                }
 
-                check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
+                        check("clr_irq_status", sx1262.clear_irq_status(irq_status).await);
+                    }
+                }
 
                 Timer::after_secs(5).await;
 
@@ -145,27 +143,26 @@ async fn smoke_test(
                 .with(IrqFlag::CrcError)
                 .with(IrqFlag::HeaderError);
 
+            let rx_mode = RxMode::Continuous;
+
             check("set_dio_irq_params", sx1262.set_dio_irq_params(flags, flags).await);
             check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
-            check("set_rx", sx1262.set_rx(RxMode::Continuous).await);
+            check("set_rx", sx1262.set_rx(rx_mode).await);
 
             loop {
-                Timer::after_millis(10).await;
+                let result = dio1.wait_for_high().with_timeout(Duration::from_secs(15)).await;
+
+                if result.is_err() {
+                    log!("wait_for_high_dio1", "timed out after 15s");
+                    continue;
+                }
 
                 if let Some(irq_check) = check("get_irq_status", sx1262.get_irq_status().await) {
                     if irq_check.contains(IrqFlag::CrcError) {
                         log!("irq_flag", "crc error");
-                        check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
-                        continue;
-                    }
-
-                    if irq_check.contains(IrqFlag::HeaderError) {
+                    } else if irq_check.contains(IrqFlag::HeaderError) {
                         log!("irq_flag", "header error");
-                        check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
-                        continue;
-                    }
-
-                    if irq_check.contains(IrqFlag::RxDone) {
+                    } else if irq_check.contains(IrqFlag::RxDone) {
                         if let Some(buff_status) = check("get_buffer_status", sx1262.get_rx_buffer_status().await) {
                             let mut rx_buff = [0u8; 255];
                             check("read_buffer", sx1262.read_buffer(buff_status.start, &mut rx_buff[..buff_status.payload_len as usize]).await);
@@ -174,9 +171,11 @@ async fn smoke_test(
                                 log!("rx_result", "{:?} | rssi {:.1} dBm | snr {:.2} dB", core::str::from_utf8(&rx_buff[..buff_status.payload_len as usize]).unwrap_or("<invalid>"), pkt_status.rssi_pkt, pkt_status.snr_pkt);
                             }
                         }
-
-                        check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
                     }
+                    check("clr_irq_status", sx1262.clear_irq_status(irq_check).await);
+                }
+                else {
+                    check("clr_irq_status", sx1262.clear_irq_status(IrqFlags::all()).await);
                 }
             }
         }
